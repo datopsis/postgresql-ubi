@@ -10,6 +10,11 @@ but container releases use the upstream-derived format documented in
 
 ### Fixed
 
+- Refresh both native UBI binary/source RPM locks, including glibc
+  2.34-290.el9_9.2, OpenSSL 3.5.10-1.el9_9, and available dbus, expat,
+  krb5, libzstd, and systemd updates. Preserve the selected UBI base digests,
+  PostgreSQL inputs, package closure, and vulnerability gates.
+
 - Update PostgreSQL to 18.7 with native PGDG builds `1PGDG.rhel9.9` (AMD64)
   and `2PGDG.rhel9.9` (ARM64), regenerated NEVRA/SHA-256 binary/source locks,
   and a refreshed UBI RPM closure. Preserve offline acquisition/assembly and
