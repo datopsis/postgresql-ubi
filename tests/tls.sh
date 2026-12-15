@@ -67,10 +67,9 @@ copy_material() {
             cp /source/trusted-ca.crt /tls/ca.crt
             cp /source/untrusted-ca.crt /tls/untrusted-ca.crt
             cp /source/tls-evidence.so /tls/tls-evidence.so
-            cp /source/client-classical.cnf /tls/client-classical.cnf
             chmod 0555 /tls/tls-evidence.so
             chown 0:0 /tls/*
-            chmod 0444 /tls/*.crt /tls/*.cnf
+            chmod 0444 /tls/*.crt
             chmod 0440 /tls/server.key
         ' sh "${stem}"
 }
@@ -97,18 +96,6 @@ served_serial() {
 
 # Native CI runner compiler, no image/compiler dependency and no TLS reimplementation.
 cc -shared -fPIC -Wall -Wextra -Werror -O2 tests/libpq-tls-evidence.c -ldl -o "${fixture}/tls-evidence.so"
-
-cat >"${fixture}/client-classical.cnf" <<'CONF'
-openssl_conf = client_init
-[client_init]
-ssl_conf = client_tls
-[client_tls]
-system_default = classical
-[classical]
-Groups = X25519
-MinProtocol = TLSv1.3
-MaxProtocol = TLSv1.3
-CONF
 
 make_ca trusted
 make_ca untrusted
@@ -167,7 +154,7 @@ libpq_evidence() {
     local expected_protocol=${2:-TLSv1.3}
     "${runtime}" exec --env "PGPASSWORD=${password}" \
         --env LD_PRELOAD=/run/tls/tls-evidence.so \
-        --env "OPENSSL_CONF=${3:-/dev/null}" "${container}" \
+        --env "PQ_TEST_TLS_GROUPS=${3:-}" "${container}" \
         psql -qAt 'host=localhost user=postgres dbname=postgres sslmode=verify-full sslrootcert=/run/tls/ca.crt connect_timeout=5' \
         --command="SELECT ssl || '|' || version FROM pg_stat_ssl WHERE pid=pg_backend_pid();" \
         >"${fixture}/libpq.txt" 2>&1
@@ -246,7 +233,7 @@ start_server
 libpq_evidence X25519MLKEM768
 openssl_evidence X25519MLKEM768
 openssl_evidence X25519
-libpq_evidence X25519 TLSv1.3 /run/tls/client-classical.cnf
+libpq_evidence X25519 TLSv1.3 X25519
 reject_openssl X25519 -tls1_2
 if "${runtime}" exec --env "PGPASSWORD=${password}" "${container}" \
     psql -qAt 'host=localhost user=postgres dbname=postgres sslmode=verify-full sslrootcert=/run/tls/ca.crt sslmaxprotocolversion=TLSv1.2 connect_timeout=2' \
