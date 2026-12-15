@@ -31,7 +31,7 @@ not a supported release.
 | Rootless Podman | Preview/unqualified | It is the primary workflow, but exact RHEL/Podman/SELinux qualification remains open. |
 | Docker | Compatible for CI behavior | Native Docker CI passes; this does not establish production equivalence with the planned Podman baseline. |
 | OpenShift arbitrary UID | Preview/unqualified | The entrypoint is tested with an arbitrary UID in group 0; restricted-SCC deployment qualification remains open. |
-| TLS | Compatible in native Docker CI | The mounted-certificate TLS 1.2/1.3 profile, trust/hostname/time failures, clear-text rejection, and rotation/rollback pass on AMD64 and ARM64; target Podman/platform qualification remains open. |
+| TLS | Compatible in native Docker CI | The mounted-certificate profile-driven TLS 1.3 policy with explicit outside-client TLS 1.2 exception, trust/hostname/time failures, clear-text rejection, and rotation/rollback pass on AMD64 and ARM64; target Podman/platform qualification remains open. |
 | Logical backup and restore | Compatible in native Docker CI | Custom-format dump, isolated restore, row/content validation, and an 18.4-to-18.7 update fixture pass on AMD64 and ARM64; scheduled target-platform restoration remains open. |
 | Physical backup, WAL archive, and PITR products | Unsupported for v1 | Operators retain ownership; product-specific qualification is deferred. |
 | PostgreSQL major-version upgrades | Unsupported for v1 | Other-major data directories are rejected; operators must plan pg_upgrade or logical dump/restore. |
@@ -48,7 +48,7 @@ The first release will qualify:
 - native `linux/amd64` and `linux/arm64` images;
 - an exact rootless Podman, RHEL 9, SELinux-enforcing, cgroup-v2 baseline;
 - SCRAM-SHA-256 network authentication without a remote `trust` escape hatch;
-- an operator-mounted TLS 1.2/1.3 server profile;
+- an operator-mounted profile-driven TLS 1.3 server policy (TLS 1.2 only for an explicit outside-client exception);
 - one PostgreSQL instance with one operator-provisioned durable data volume;
 - reviewed PostgreSQL 18 minor updates;
 - logical `pg_dump`/`pg_restore` backup and restoration;

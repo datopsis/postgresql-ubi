@@ -8,7 +8,27 @@ but container releases use the upstream-derived format documented in
 
 ## [Unreleased]
 
+### Added
+
+- Select default `hybrid-pq` or `classical-compat` TLS policy through one profile
+  variable and versioned, validated configuration. Prefer X25519MLKEM768 with
+  explicit classical fallback, require TLS 1.3 by default, fail unknown/weak
+  settings closed, log profile digest, groups, suites and protocol bounds, and
+  render an explicit native OpenSSL policy for in-image libpq clients while
+  retaining UBI provider and unrelated system policy.
+  Reserve `cnsa2` as unavailable. Document the explicit outside-only TLS 1.2
+  exception on a separate database instance/listener.
+- Extend both existing native TLS jobs with verified libpq selected-group
+  instrumentation, PostgreSQL-aware OpenSSL probes, fallback/profile-switch
+  assertions and TLS 1.2 opt-in/off tests; retain existing identity/rotation tests
+  and negotiation evidence with security artifacts.
+
+
 ### Fixed
+
+- Retry artifact downloads only for transient network failures, HTTP 429 and
+  5xx; preserve three-attempt backoff and size/SHA-256 verification. Cover
+  permanent HTTP failures and integrity checks after retry with mocked tests.
 
 - Refresh both native UBI binary/source RPM locks, including glibc
   2.34-290.el9_9.2, OpenSSL 3.5.10-1.el9_9, and available dbus, expat,

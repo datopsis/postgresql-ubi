@@ -85,6 +85,8 @@ LABEL org.opencontainers.image.title="PostgreSQL on Red Hat UBI 9" \
 COPY --from=builder /final/ /
 COPY --chown=0:0 --chmod=0755 container/entrypoint.sh /usr/local/bin/postgresql-entrypoint
 
+COPY --chown=0:0 --chmod=0444 container/crypto-profiles.conf /usr/local/share/postgresql-ubi/crypto-profiles.conf
+
 ENV LANG="C.UTF-8" \
     TZ="UTC" \
     PATH="/usr/pgsql-18/bin:${PATH}" \

@@ -157,3 +157,8 @@ determination.
 - [PostgreSQL 18.7 release notes](https://www.postgresql.org/docs/release/18.7/)
 - [Red Hat Application Streams life cycle](https://access.redhat.com/support/policy/updates/rhel-app-streams-life-cycle)
 - [Red Hat Universal Base Images](https://developers.redhat.com/products/rhel/ubi)
+
+TLS algorithm policy is selected with `POSTGRESQL_CRYPTO_PROFILE`: default
+`hybrid-pq` prefers X25519MLKEM768 with explicit classical fallback;
+`classical-compat` excludes ML-KEM. Both require TLS 1.3. `cnsa2` is unavailable.
+See [TLS deployment and the isolated outside-client TLS 1.2 opt-in](docs/DEPLOYMENT.md#7-enable-profile-driven-hybrid-tls-13).

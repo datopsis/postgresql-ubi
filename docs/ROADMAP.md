@@ -104,7 +104,7 @@ Use these terms consistently:
 | Docker | Retain native GitHub Actions compatibility evidence; do not imply the same production-support boundary as qualified Podman. |
 | OpenShift | Provide restricted-SCC arbitrary-UID fixtures and procedures; claim support only if an exact OpenShift release is qualified, otherwise mark it preview/unqualified. |
 | Authentication | Require a non-empty initialization secret and SCRAM-SHA-256 for network clients; provide no remote `trust` escape hatch. |
-| TLS | Qualify an operator-provided TLS 1.2/1.3 server profile with read-only mounted key, certificate chain, and trust material; do not generate production keys in the image. |
+| TLS | Qualify an operator-provided profile-driven TLS 1.3 server policy (TLS 1.2 only for an explicit outside-client exception) with read-only mounted key, certificate chain, and trust material; do not generate production keys in the image. |
 | Storage | Support one PostgreSQL instance using one operator-provisioned durable data volume; require tested backup and restoration. |
 | High availability | Streaming replication, failover orchestration, pooling, and multi-node HA are outside the first image release. |
 | Upgrades | Support reviewed PostgreSQL 18 minor updates. Reject other-major data directories; major upgrades remain an operator-planned `pg_upgrade` or dump/restore operation. |
@@ -310,7 +310,7 @@ unexpected, wrong-base, and source-mismatch cases fail closed.
 
 ### TLS, configuration, logging, and observability
 
-- [x] Provide a tested TLS 1.2/1.3 profile using operator-mounted server key,
+- [x] Provide a tested profile-driven TLS 1.3 policy with explicit outside-client TLS 1.2 exception using operator-mounted server key,
   certificate chain, and trust store. Enforce key ownership and permissions;
   test correct trust, hostname failure, untrusted chain, expired/not-yet-valid
   certificates, clear-text policy, renewal, rotation, and rollback using an
