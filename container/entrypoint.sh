@@ -99,6 +99,28 @@ validate_algorithm_list() {
     done
 }
 
+render_client_crypto_config() {
+    # Retain UBI's providers and every other system policy setting. Override only
+    # the TLS fields owned by this profile in the existing system_default section.
+    system_config=/etc/pki/tls/openssl.cnf
+    grep -Eq '^[[:space:]]*system_default[[:space:]]*=[[:space:]]*crypto_policy([[:space:]]|$)' "${system_config}" || \
+        fatal "unqualified OpenSSL system_default configuration layout"
+    client_config=$(mktemp /tmp/postgresql-client-openssl.XXXXXX)
+    cat >"${client_config}" <<EOF
+# Managed by postgresql-ubi: ${crypto_profile}, schema 1, ${crypto_digest}
+.include ${system_config}
+[crypto_policy]
+Groups = ${crypto_groups}
+MinProtocol = TLSv1.3
+MaxProtocol = ${crypto_maximum}
+Ciphersuites = ${crypto_tls13}
+EOF
+    chmod 0444 "${client_config}"
+    mv -fT "${client_config}" /tmp/postgresql-client-openssl.cnf
+    OPENSSL_CONF=/tmp/postgresql-client-openssl.cnf openssl ciphers -s -tls1_3 >/dev/null || \
+        fatal "generated client TLS policy is unavailable"
+}
+
 cleanup_initialization() {
     test -z "${password_file}" || rm -f -- "${password_file}"
     test -z "${initialization_lock}" || rmdir -- "${initialization_lock}" 2>/dev/null || true
@@ -308,6 +330,9 @@ if test "${1:-}" = postgres; then
 
     unset POSTGRES_PASSWORD POSTGRES_PASSWORD_FILE
     validate_runtime_files
+    if test -n "${POSTGRESQL_TLS_CERT_FILE:-}"; then
+        render_client_crypto_config
+    fi
 
     if test -n "${POSTGRESQL_CONFIG_FILE:-}"; then
         set -- "$@" -c "config_file=${POSTGRESQL_CONFIG_FILE}"

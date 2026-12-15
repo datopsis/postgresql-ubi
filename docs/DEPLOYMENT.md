@@ -245,6 +245,22 @@ query `SHOW ssl_groups`, `SHOW ssl_min_protocol_version`,
 after every restart to corroborate effective settings. This does not select a
 client's TLS provider/groups: configure and qualify every real client separately.
 
+For libpq clients inside this image, TLS startup renders
+`/tmp/postgresql-client-openssl.cnf` from the selected profile. Set
+`OPENSSL_CONF=/tmp/postgresql-client-openssl.cnf` and
+`PGSSLMINPROTOCOLVERSION=TLSv1.3`, `PGSSLMAXPROTOCOLVERSION=TLSv1.3` when invoking
+`psql`. The generated file includes UBI's `/etc/pki/tls/openssl.cnf`, preserving
+provider configuration and unrelated policy, then overrides the existing
+`crypto_policy` TLS groups/bounds/TLS 1.3 suites with profile values. The inherited
+TLS 1.2 `CipherString` (including its security level) remains in force; these
+service clients cannot negotiate TLS 1.2. Unknown vendor
+configuration layouts fail startup. Never copy a config that drops system
+providers or disables the security level. The system libpq/OpenSSL defaults were
+observed selecting classical `x25519` on both native arches; this explicit
+client configuration is required for measured hybrid negotiation. An outside
+legacy client uses its own scoped policy; the generated service-client policy
+always requires TLS 1.3, even on an outside-only server instance.
+
 TLS 1.2 is disabled by default under **both** profiles. The sole opt-in is
 `POSTGRESQL_TLS_LEGACY_OUTSIDE_CLIENTS=outside-only`. PostgreSQL has one TLS policy
 per process, so use a **separate database instance/listener** dedicated to outside

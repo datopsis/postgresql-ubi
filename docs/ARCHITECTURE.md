@@ -77,6 +77,7 @@ flowchart TD
   ClientCA --> Client[Client sslmode=verify-full]
   Profile[POSTGRESQL_CRYPTO_PROFILE] --> Resolve[Validated schema 1 profile data]
   Resolve -->|groups, TLS 1.3, suites| Server
+  Resolve -->|OpenSSL client config plus explicit libpq protocol bounds| Client
   Resolve -->|profile digest and public settings| Evidence[Startup logs and native CI evidence]
   Client -->|hostname + chain + TLS 1.3 hybrid or listed fallback| Server
   Client -->|actual libpq selected group in CI| Evidence

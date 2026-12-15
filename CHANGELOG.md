@@ -13,7 +13,9 @@ but container releases use the upstream-derived format documented in
 - Select default `hybrid-pq` or `classical-compat` TLS policy through one profile
   variable and versioned, validated configuration. Prefer X25519MLKEM768 with
   explicit classical fallback, require TLS 1.3 by default, fail unknown/weak
-  settings closed, and log profile digest, groups, suites and protocol bounds.
+  settings closed, log profile digest, groups, suites and protocol bounds, and
+  render an explicit native OpenSSL policy for in-image libpq clients while
+  retaining UBI provider and unrelated system policy.
   Reserve `cnsa2` as unavailable. Document the explicit outside-only TLS 1.2
   exception on a separate database instance/listener.
 - Extend both existing native TLS jobs with verified libpq selected-group

@@ -24,6 +24,11 @@ trap cleanup EXIT
 report_error() {
     failure_status=$?
     printf 'tls test failed at line %s\n' "${BASH_LINENO[0]}" >&2
+    for report in libpq openssl legacy rejected libpq-rejected; do
+        if test -f "${fixture}/${report}.txt"; then
+            cat "${fixture}/${report}.txt" >&2
+        fi
+    done
     exit "${failure_status}"
 }
 trap report_error ERR
@@ -154,13 +159,13 @@ libpq_evidence() {
     local expected_protocol=${2:-TLSv1.3}
     "${runtime}" exec --env "PGPASSWORD=${password}" \
         --env LD_PRELOAD=/run/tls/tls-evidence.so \
-        --env "PQ_TEST_TLS_GROUPS=${3:-}" "${container}" \
-        psql -qAt 'host=localhost user=postgres dbname=postgres sslmode=verify-full sslrootcert=/run/tls/ca.crt connect_timeout=5' \
+        --env "OPENSSL_CONF=${3:-/tmp/postgresql-client-openssl.cnf}" "${container}" \
+        psql -qAt 'host=localhost user=postgres dbname=postgres sslmode=verify-full sslrootcert=/run/tls/ca.crt ssl_min_protocol_version=TLSv1.3 ssl_max_protocol_version=TLSv1.3 connect_timeout=5' \
         --command="SELECT ssl || '|' || version FROM pg_stat_ssl WHERE pid=pg_backend_pid();" \
         >"${fixture}/libpq.txt" 2>&1
     cat "${fixture}/libpq.txt"
     grep -Fx "true|${expected_protocol}" "${fixture}/libpq.txt"
-    grep -F "libpq-negotiated protocol=${expected_protocol} group=${expected_group} cipher=" "${fixture}/libpq.txt"
+    grep -Fi "libpq-negotiated protocol=${expected_protocol} group=${expected_group} cipher=" "${fixture}/libpq.txt"
     local effective expected
     effective=$("${runtime}" exec "${container}" psql -h /tmp -U postgres -qAt \
         --command="SELECT name || '=' || setting FROM pg_settings WHERE name IN ('ssl_groups','ssl_min_protocol_version','ssl_max_protocol_version','ssl_tls13_ciphers','ssl_ciphers') ORDER BY name;")
@@ -187,7 +192,7 @@ openssl_evidence() {
     grep -F 'Verification: OK' "${fixture}/openssl.txt" || return 1
     if test "${protocol}" = -tls1_3; then
         grep -F 'Protocol version: TLSv1.3' "${fixture}/openssl.txt" || return 1
-        grep -E "(Negotiated TLS1.3 group:|Peer Temp Key:|Server Temp Key:) ${group}(,|$)" "${fixture}/openssl.txt"
+        grep -Ei "(Negotiated TLS1.3 group:|Peer Temp Key:|Server Temp Key:) ${group}(,|$)" "${fixture}/openssl.txt"
     else
         grep -F 'Protocol version: TLSv1.2' "${fixture}/openssl.txt"
     fi
@@ -233,14 +238,21 @@ start_server
 libpq_evidence X25519MLKEM768
 openssl_evidence X25519MLKEM768
 openssl_evidence X25519
-libpq_evidence X25519 TLSv1.3 X25519
+# Override only the offered group for an intentionally classical-only client;
+# include the generated profile to retain the same provider and cipher policy.
+"${runtime}" exec "${container}" sh -ceu '
+    umask 077
+    printf ".include /tmp/postgresql-client-openssl.cnf\n[crypto_policy]\nGroups = X25519\n" > /tmp/postgresql-classical-client.cnf
+'
+libpq_evidence X25519 TLSv1.3 /tmp/postgresql-classical-client.cnf
 reject_openssl X25519 -tls1_2
 if "${runtime}" exec --env "PGPASSWORD=${password}" "${container}" \
-    psql -qAt 'host=localhost user=postgres dbname=postgres sslmode=verify-full sslrootcert=/run/tls/ca.crt sslmaxprotocolversion=TLSv1.2 connect_timeout=2' \
-    --command='SELECT 1' >/dev/null 2>&1; then
+    psql -qAt 'host=localhost user=postgres dbname=postgres sslmode=verify-full sslrootcert=/run/tls/ca.crt ssl_max_protocol_version=TLSv1.2 connect_timeout=2' \
+    --command='SELECT 1' >"${fixture}/libpq-rejected.txt" 2>&1; then
     echo 'TLS 1.2 libpq client accepted by default' >&2
     exit 1
 fi
+grep -i 'alert protocol version' "${fixture}/libpq-rejected.txt"
 
 if "${runtime}" exec --env "PGPASSWORD=${password}" "${container}" \
     psql -qAt 'host=localhost user=postgres dbname=postgres sslmode=disable connect_timeout=2' \
@@ -295,12 +307,12 @@ openssl_evidence X25519 -tls1_2
 # Actual legacy libpq negotiation with verified identity.
 "${runtime}" exec --env "PGPASSWORD=${password}" \
     --env LD_PRELOAD=/run/tls/tls-evidence.so "${container}" \
-    psql -qAt 'host=localhost user=postgres dbname=postgres sslmode=verify-full sslrootcert=/run/tls/ca.crt sslminprotocolversion=TLSv1.2 sslmaxprotocolversion=TLSv1.2' \
+    psql -qAt 'host=localhost user=postgres dbname=postgres sslmode=verify-full sslrootcert=/run/tls/ca.crt ssl_min_protocol_version=TLSv1.2 ssl_max_protocol_version=TLSv1.2' \
     --command="SELECT version FROM pg_stat_ssl WHERE pid=pg_backend_pid();" \
     >"${fixture}/legacy.txt" 2>&1
 cat "${fixture}/legacy.txt"
 grep -Fx TLSv1.2 "${fixture}/legacy.txt"
-grep -F 'libpq-negotiated protocol=TLSv1.2 group=X25519 ' "${fixture}/legacy.txt"
+grep -Fi 'libpq-negotiated protocol=TLSv1.2 group=X25519 ' "${fixture}/legacy.txt"
 libpq_evidence X25519MLKEM768
 
 "${runtime}" rm --force "${container}" >/dev/null
