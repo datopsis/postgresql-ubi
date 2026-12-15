@@ -66,8 +66,11 @@ copy_material() {
             cp "/source/$1.key" /tls/server.key
             cp /source/trusted-ca.crt /tls/ca.crt
             cp /source/untrusted-ca.crt /tls/untrusted-ca.crt
+            cp /source/tls-evidence.so /tls/tls-evidence.so
+            cp /source/client-classical.cnf /tls/client-classical.cnf
+            chmod 0555 /tls/tls-evidence.so
             chown 0:0 /tls/*
-            chmod 0444 /tls/*.crt
+            chmod 0444 /tls/*.crt /tls/*.cnf
             chmod 0440 /tls/server.key
         ' sh "${stem}"
 }
@@ -91,6 +94,21 @@ served_serial() {
         "openssl s_client -starttls postgres -connect localhost:5432 </dev/null 2>/dev/null | openssl x509 -noout -serial" \
         | tr -d '\r'
 }
+
+# Native CI runner compiler, no image/compiler dependency and no TLS reimplementation.
+cc -shared -fPIC -Wall -Wextra -Werror -O2 tests/libpq-tls-evidence.c -ldl -o "${fixture}/tls-evidence.so"
+
+cat >"${fixture}/client-classical.cnf" <<'CONF'
+openssl_conf = client_init
+[client_init]
+ssl_conf = client_tls
+[client_tls]
+system_default = classical
+[classical]
+Groups = X25519
+MinProtocol = TLSv1.3
+MaxProtocol = TLSv1.3
+CONF
 
 make_ca trusted
 make_ca untrusted
@@ -120,25 +138,122 @@ fi
 "${runtime}" volume create "${tls_volume}" >/dev/null
 copy_material server-one
 
-"${runtime}" run --detach --name "${container}" \
-    --read-only \
-    --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777 \
-    --mount "type=volume,src=${data_volume},dst=/var/lib/pgsql" \
-    --mount "type=volume,src=${tls_volume},dst=/run/tls,readonly" \
-    --cap-drop ALL \
-    --security-opt "${no_new_privileges}" \
-    --env "POSTGRES_PASSWORD=${password}" \
-    --env POSTGRESQL_TLS_CERT_FILE=/run/tls/server.crt \
-    --env POSTGRESQL_TLS_KEY_FILE=/run/tls/server.key \
-    "${image}" >/dev/null
-wait_tls
+start_server() {
+    current_profile=hybrid-pq
+    current_minimum=TLSv1.3
+    for option in "$@"; do
+        case "${option}" in
+            POSTGRESQL_CRYPTO_PROFILE=*) current_profile=${option#*=} ;;
+            POSTGRESQL_TLS_LEGACY_OUTSIDE_CLIENTS=outside-only) current_minimum=TLSv1.2 ;;
+        esac
+    done
+    "${runtime}" run --detach --name "${container}" \
+        --read-only \
+        --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777 \
+        --mount "type=volume,src=${data_volume},dst=/var/lib/pgsql" \
+        --mount "type=volume,src=${tls_volume},dst=/run/tls,readonly" \
+        --cap-drop ALL \
+        --security-opt "${no_new_privileges}" \
+        --env "POSTGRES_PASSWORD=${password}" \
+        --env POSTGRESQL_TLS_CERT_FILE=/run/tls/server.crt \
+        --env POSTGRESQL_TLS_KEY_FILE=/run/tls/server.key \
+        "$@" "${image}" >/dev/null
+    wait_tls
+    "${runtime}" logs "${container}" 2>&1 | grep 'crypto_profile='
+}
 
-test "$("${runtime}" exec --env "PGPASSWORD=${password}" "${container}" \
-    psql -qAt 'host=localhost user=postgres dbname=postgres sslmode=verify-full sslrootcert=/run/tls/ca.crt' \
-    --command="SELECT ssl || '|' || version FROM pg_stat_ssl WHERE pid=pg_backend_pid();")" = 'true|TLSv1.3' || \
-test "$("${runtime}" exec --env "PGPASSWORD=${password}" "${container}" \
-    psql -qAt 'host=localhost user=postgres dbname=postgres sslmode=verify-full sslrootcert=/run/tls/ca.crt' \
-    --command="SELECT ssl || '|' || version FROM pg_stat_ssl WHERE pid=pg_backend_pid();")" = 'true|TLSv1.2'
+libpq_evidence() {
+    local expected_group=$1
+    local expected_protocol=${2:-TLSv1.3}
+    "${runtime}" exec --env "PGPASSWORD=${password}" \
+        --env LD_PRELOAD=/run/tls/tls-evidence.so \
+        --env "OPENSSL_CONF=${3:-/dev/null}" "${container}" \
+        psql -qAt 'host=localhost user=postgres dbname=postgres sslmode=verify-full sslrootcert=/run/tls/ca.crt connect_timeout=5' \
+        --command="SELECT ssl || '|' || version FROM pg_stat_ssl WHERE pid=pg_backend_pid();" \
+        >"${fixture}/libpq.txt" 2>&1
+    cat "${fixture}/libpq.txt"
+    grep -Fx "true|${expected_protocol}" "${fixture}/libpq.txt"
+    grep -F "libpq-negotiated protocol=${expected_protocol} group=${expected_group} cipher=" "${fixture}/libpq.txt"
+    local effective expected
+    effective=$("${runtime}" exec "${container}" psql -h /tmp -U postgres -qAt \
+        --command="SELECT name || '=' || setting FROM pg_settings WHERE name IN ('ssl_groups','ssl_min_protocol_version','ssl_max_protocol_version','ssl_tls13_ciphers','ssl_ciphers') ORDER BY name;")
+    expected=$(awk -F '|' -v profile="${current_profile}" -v minimum="${current_minimum}" '
+        $1 == profile {
+            print "ssl_ciphers=" $7
+            print "ssl_groups=" $3
+            print "ssl_max_protocol_version=" $5
+            print "ssl_min_protocol_version=" minimum
+            print "ssl_tls13_ciphers=" $6
+        }' container/crypto-profiles.conf)
+    printf '%s\n' "${effective}"
+    test "${effective}" = "${expected}"
+}
+
+openssl_evidence() {
+    local group=$1
+    local protocol=${2:--tls1_3}
+    "${runtime}" exec -i "${container}" openssl s_client -starttls postgres \
+        -connect localhost:5432 -servername localhost -verify_hostname localhost \
+        -CAfile /run/tls/ca.crt -verify_return_error -brief "${protocol}" -groups "${group}" \
+        </dev/null >"${fixture}/openssl.txt" 2>&1 || return 1
+    cat "${fixture}/openssl.txt"
+    grep -F 'Verification: OK' "${fixture}/openssl.txt" || return 1
+    if test "${protocol}" = -tls1_3; then
+        grep -F 'Protocol version: TLSv1.3' "${fixture}/openssl.txt" || return 1
+        grep -E "(Negotiated TLS1.3 group:|Peer Temp Key:|Server Temp Key:) ${group}(,|$)" "${fixture}/openssl.txt"
+    else
+        grep -F 'Protocol version: TLSv1.2' "${fixture}/openssl.txt"
+    fi
+}
+
+reject_openssl() {
+    if "${runtime}" exec -i "${container}" openssl s_client -starttls postgres \
+        -connect localhost:5432 -CAfile /run/tls/ca.crt -verify_return_error \
+        -verify_hostname localhost -brief -groups "$1" "$2" \
+        </dev/null >"${fixture}/rejected.txt" 2>&1; then
+        echo "forbidden TLS negotiation succeeded: $*" >&2
+        exit 1
+    fi
+    grep -E 'alert protocol version|alert handshake failure|no suitable key share' "${fixture}/rejected.txt"
+}
+
+# Resolver rejection must happen before initialization/listening on both CPUs.
+reject_startup() {
+    local message=$1
+    shift
+    if "${runtime}" run --rm "$@" "${image}" >"${fixture}/startup-rejected.txt" 2>&1; then
+        echo 'invalid crypto policy started successfully' >&2
+        exit 1
+    fi
+    grep -F "${message}" "${fixture}/startup-rejected.txt"
+}
+reject_startup 'unknown or unavailable crypto profile' --env POSTGRESQL_CRYPTO_PROFILE=cnsa2
+reject_startup 'unknown or unavailable crypto profile' --env POSTGRESQL_CRYPTO_PROFILE=unknown
+for mutation in group cipher protocol; do
+    case "${mutation}" in
+        group) sed 's/X25519:prime256v1/X25519:secp192r1/g' container/crypto-profiles.conf >"${fixture}/bad-profile"; message='unknown or weak group' ;;
+        cipher) sed 's/TLS_AES_256_GCM_SHA384/TLS_UNKNOWN/g' container/crypto-profiles.conf >"${fixture}/bad-profile"; message='unknown or weak tls13' ;;
+        protocol) sed 's/TLSv1.3|TLSv1.3/TLSv1.2|TLSv1.3/g' container/crypto-profiles.conf >"${fixture}/bad-profile"; message='require TLSv1.3 bounds' ;;
+    esac
+    chmod 0444 "${fixture}/bad-profile"
+    reject_startup "${message}" \
+        --mount "type=bind,src=${fixture}/bad-profile,dst=/usr/local/share/postgresql-ubi/crypto-profiles.conf,readonly"
+    rm "${fixture}/bad-profile"
+done
+
+# Default selector, fresh verified SQL and independently constrained probes.
+start_server
+libpq_evidence X25519MLKEM768
+openssl_evidence X25519MLKEM768
+openssl_evidence X25519
+libpq_evidence X25519 TLSv1.3 /run/tls/client-classical.cnf
+reject_openssl X25519 -tls1_2
+if "${runtime}" exec --env "PGPASSWORD=${password}" "${container}" \
+    psql -qAt 'host=localhost user=postgres dbname=postgres sslmode=verify-full sslrootcert=/run/tls/ca.crt sslmaxprotocolversion=TLSv1.2 connect_timeout=2' \
+    --command='SELECT 1' >/dev/null 2>&1; then
+    echo 'TLS 1.2 libpq client accepted by default' >&2
+    exit 1
+fi
 
 if "${runtime}" exec --env "PGPASSWORD=${password}" "${container}" \
     psql -qAt 'host=localhost user=postgres dbname=postgres sslmode=disable connect_timeout=2' \
@@ -179,4 +294,31 @@ local all all trust
 hostssl all all 0.0.0.0/0 scram-sha-256
 hostssl all all ::/0 scram-sha-256"
 
-echo "PostgreSQL TLS 1.2/1.3 server profile passed for ${image}"
+# Recreate against preserved PGDATA; profile change is configuration + restart.
+"${runtime}" rm --force "${container}" >/dev/null
+start_server --env POSTGRESQL_CRYPTO_PROFILE=classical-compat
+libpq_evidence X25519
+openssl_evidence X25519
+reject_openssl X25519MLKEM768 -tls1_3
+reject_openssl X25519 -tls1_2
+
+"${runtime}" rm --force "${container}" >/dev/null
+start_server --env POSTGRESQL_TLS_LEGACY_OUTSIDE_CLIENTS=outside-only
+openssl_evidence X25519 -tls1_2
+# Actual legacy libpq negotiation with verified identity.
+"${runtime}" exec --env "PGPASSWORD=${password}" \
+    --env LD_PRELOAD=/run/tls/tls-evidence.so "${container}" \
+    psql -qAt 'host=localhost user=postgres dbname=postgres sslmode=verify-full sslrootcert=/run/tls/ca.crt sslminprotocolversion=TLSv1.2 sslmaxprotocolversion=TLSv1.2' \
+    --command="SELECT version FROM pg_stat_ssl WHERE pid=pg_backend_pid();" \
+    >"${fixture}/legacy.txt" 2>&1
+cat "${fixture}/legacy.txt"
+grep -Fx TLSv1.2 "${fixture}/legacy.txt"
+grep -F 'libpq-negotiated protocol=TLSv1.2 group=X25519 ' "${fixture}/legacy.txt"
+libpq_evidence X25519MLKEM768
+
+"${runtime}" rm --force "${container}" >/dev/null
+start_server
+libpq_evidence X25519MLKEM768
+reject_openssl X25519 -tls1_2
+
+echo "PostgreSQL hybrid-pq, classical-compat and outside-only TLS contracts passed for ${image}"

@@ -10,6 +10,95 @@ fatal() {
     exit 1
 }
 
+# Profile data is parsed, never executed. Operators can mount a replacement at
+# this fixed path; one selector controls all managed TLS algorithm settings.
+resolve_crypto_profile() {
+    crypto_profile=${POSTGRESQL_CRYPTO_PROFILE-hybrid-pq}
+    case "${crypto_profile}" in
+        hybrid-pq|classical-compat) ;;
+        *) fatal "unknown or unavailable crypto profile: ${crypto_profile}" ;;
+    esac
+    profiles_file=/usr/local/share/postgresql-ubi/crypto-profiles.conf
+    require_regular_file "${profiles_file}" crypto-profiles.conf
+    require_public_file_permissions "${profiles_file}" crypto-profiles.conf
+    profile_found=false
+    seen_profiles=':'
+    while IFS= read -r profile_line || test -n "${profile_line}"; do
+        case "${profile_line}" in ''|'#'*) continue ;; esac
+        columns=$(printf '%s' "${profile_line}" | tr -cd '|' | wc -c)
+        test "${columns}" -eq 6 || fatal "invalid crypto profile schema"
+        IFS='|' read -r name version groups minimum maximum tls13 tls12 <<EOF
+${profile_line}
+EOF
+        case "${name}" in
+            hybrid-pq|classical-compat) ;;
+            *) fatal "unknown profile in crypto-profiles.conf: ${name}" ;;
+        esac
+        case "${seen_profiles}" in
+            *":${name}:"*) fatal "duplicate crypto profile: ${name}" ;;
+        esac
+        seen_profiles="${seen_profiles}${name}:"
+        test "${version}" = 1 || fatal "invalid crypto profile schema"
+        test "${minimum}" = TLSv1.3 && test "${maximum}" = TLSv1.3 || \
+            fatal "crypto profiles require TLSv1.3 bounds"
+        validate_algorithm_list "${groups}" group
+        case "${name}:${groups}" in
+            hybrid-pq:X25519MLKEM768:*) ;;
+            hybrid-pq:*) fatal "hybrid-pq must prefer X25519MLKEM768 with classical fallback" ;;
+            classical-compat:*X25519MLKEM768*) fatal "classical-compat excludes ML-KEM" ;;
+        esac
+        case ":${groups}:" in
+            *:X25519:*|*:prime256v1:*) ;;
+            *) fatal "profile requires explicit classical fallback" ;;
+        esac
+        validate_algorithm_list "${tls13}" tls13
+        validate_algorithm_list "${tls12}" tls12
+        if test "${name}" = "${crypto_profile}"; then
+            profile_found=true
+            crypto_groups=${groups}
+            crypto_minimum=${minimum}
+            crypto_maximum=${maximum}
+            crypto_tls13=${tls13}
+            crypto_tls12=${tls12}
+        fi
+    done <"${profiles_file}"
+    test "${profile_found}" = true || fatal "selected crypto profile is missing"
+    case "${POSTGRESQL_TLS_LEGACY_OUTSIDE_CLIENTS-off}" in
+        off) ;;
+        outside-only) crypto_minimum=TLSv1.2 ;;
+        *) fatal "POSTGRESQL_TLS_LEGACY_OUTSIDE_CLIENTS must be off or outside-only" ;;
+    esac
+    crypto_digest=$(sha256sum "${profiles_file}")
+    crypto_digest=${crypto_digest%% *}
+}
+
+validate_algorithm_list() {
+    algorithms=$1
+    kind=$2
+    case "${algorithms}" in
+        ''|:*|*:|*::*|*' '*|*'?'*|*'@'*|*'+'*|*'!'*) fatal "invalid ${kind} allowlist" ;;
+    esac
+    remaining=${algorithms}
+    seen=':'
+    while test -n "${remaining}"; do
+        algorithm=${remaining%%:*}
+        case "${kind}:${algorithm}" in
+            group:X25519MLKEM768|group:X25519|group:prime256v1|\
+            tls13:TLS_AES_256_GCM_SHA384|tls13:TLS_AES_128_GCM_SHA256|\
+            tls13:TLS_CHACHA20_POLY1305_SHA256|\
+            tls12:ECDHE-RSA-AES256-GCM-SHA384|tls12:ECDHE-ECDSA-AES256-GCM-SHA384|\
+            tls12:ECDHE-RSA-AES128-GCM-SHA256|tls12:ECDHE-ECDSA-AES128-GCM-SHA256) ;;
+            *) fatal "unknown or weak ${kind}: ${algorithm}" ;;
+        esac
+        case "${seen}" in *":${algorithm}:"*) fatal "duplicate ${kind}: ${algorithm}" ;; esac
+        seen="${seen}${algorithm}:"
+        case "${remaining}" in
+            *:*) remaining=${remaining#*:} ;;
+            *) remaining= ;;
+        esac
+    done
+}
+
 cleanup_initialization() {
     test -z "${password_file}" || rm -f -- "${password_file}"
     test -z "${initialization_lock}" || rmdir -- "${initialization_lock}" 2>/dev/null || true
@@ -177,6 +266,14 @@ validate_runtime_files() {
         require_public_file_permissions "${POSTGRESQL_TLS_CERT_FILE}" POSTGRESQL_TLS_CERT_FILE
         require_regular_file "${POSTGRESQL_TLS_KEY_FILE}" POSTGRESQL_TLS_KEY_FILE
         require_secret_permissions "${POSTGRESQL_TLS_KEY_FILE}" POSTGRESQL_TLS_KEY_FILE
+        effective_tls13=$(openssl ciphers -s -tls1_3 -ciphersuites "${crypto_tls13}") || \
+            fatal "TLS 1.3 suites unavailable in active provider"
+        test "${effective_tls13}" = "${crypto_tls13}" || \
+            fatal "TLS 1.3 suites differ from selected profile in active provider"
+        effective_tls12=$(openssl ciphers -s -tls1_2 "${crypto_tls12}") || \
+            fatal "legacy suites unavailable in active provider"
+        test "${effective_tls12}" = "${crypto_tls12}" || \
+            fatal "legacy suites differ from selected profile in active provider"
     fi
 }
 
@@ -185,6 +282,7 @@ if test "${1:-}" = postgres; then
     # shellcheck disable=SC3045
     ulimit -c 0 || fatal "cannot disable core dumps"
     reject_line_breaks "${POSTGRES_USER}" POSTGRES_USER
+    resolve_crypto_profile
     configure_arbitrary_uid
     test ! -L "${PGDATA}" || fatal "PGDATA must not be a symbolic link"
     mkdir -p -- "${PGDATA}" 2>/dev/null || fatal "cannot create PGDATA: ${PGDATA}"
@@ -219,8 +317,17 @@ if test "${1:-}" = postgres; then
             -c ssl=on \
             -c "ssl_cert_file=${POSTGRESQL_TLS_CERT_FILE}" \
             -c "ssl_key_file=${POSTGRESQL_TLS_KEY_FILE}" \
-            -c ssl_min_protocol_version=TLSv1.2 \
-            -c ssl_max_protocol_version=TLSv1.3
+            -c "ssl_groups=${crypto_groups}" \
+            -c "ssl_min_protocol_version=${crypto_minimum}" \
+            -c "ssl_max_protocol_version=${crypto_maximum}" \
+            -c "ssl_tls13_ciphers=${crypto_tls13}" \
+            -c "ssl_ciphers=${crypto_tls12}" \
+            -c ssl_prefer_server_ciphers=on
+        # Native library/provider validation happens before PostgreSQL listens;
+        # an unavailable group/cipher fails startup, never falls back to defaults.
+        printf 'postgresql-entrypoint: crypto_profile=%s schema=1 digest=%s groups=%s min=%s max=%s tls13=%s tls12=%s library="%s"\n' \
+            "${crypto_profile}" "${crypto_digest}" "${crypto_groups}" \
+            "${crypto_minimum}" "${crypto_maximum}" "${crypto_tls13}" "${crypto_tls12}" "$(openssl version)" >&2
     else
         set -- "$@" -c ssl=off
     fi

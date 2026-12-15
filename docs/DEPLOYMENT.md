@@ -194,7 +194,7 @@ If startup reports that `PGDATA` cannot be created or written, fix host/CSI
 ownership, mapping, mount state, capacity, or SELinux policy. Never run the
 database as root or grant broad capabilities to bypass the failure.
 
-## 7. Enable the TLS 1.2/1.3 profile
+## 7. Enable profile-driven hybrid TLS 1.3
 
 Obtain a server key and certificate chain from the deployment PKI. The
 certificate needs the client-visible DNS name in its SAN. Keep the unencrypted
@@ -216,9 +216,45 @@ Add these mounts and variables to the Section 4 or 5 command:
 ```
 
 Both variables are mandatory together. The key must meet the same strict file
-rules as the password. The profile pins TLS 1.2 through 1.3 and replaces all
+rules as the password. The default `hybrid-pq` profile pins TLS 1.3 and replaces all
 network HBA records with `hostssl ... scram-sha-256`. It does not enable client
 certificate authentication or certificate-to-role mapping.
+
+Select all managed algorithms with **one** variable:
+`POSTGRESQL_CRYPTO_PROFILE=hybrid-pq` (default) or `classical-compat`.
+The versioned [profile data](../container/crypto-profiles.conf) defines ordered
+groups, protocol bounds and TLS 1.3/legacy cipher allowlists. `hybrid-pq` prefers
+X25519MLKEM768, with explicit X25519/P-256 classical fallback. `classical-compat`
+excludes ML-KEM. `cnsa2` is reserved, unavailable and fails startup.
+This provides hybrid confidentiality with classical certificate authentication;
+it is not a CNSA 2.0, fully PQ, or FIPS claim.
+
+To rotate supported algorithms without source edits, mount a protected replacement
+at `/usr/local/share/postgresql-ubi/crypto-profiles.conf`, retain schema 1 and
+choose the profile, then recreate the container. Never execute/source this data.
+Empty, unknown, duplicate or weak names and protocol bounds below TLS 1.3 fail
+closed before initialization. All listed groups/suites must be in the explicit
+resolver allowlists and available in the linked OpenSSL/provider. New algorithms
+require review and qualification before extending those allowlists. The entrypoint
+appends managed TLS settings after operator PostgreSQL arguments/config, so those
+settings cannot silently weaken a selected profile. PostgreSQL validates native
+TLS configuration before opening its listener. Startup records contain the
+profile, schema, profile-file SHA-256, library version, groups, suites and bounds;
+query `SHOW ssl_groups`, `SHOW ssl_min_protocol_version`,
+`SHOW ssl_max_protocol_version`, `SHOW ssl_tls13_ciphers` and `SHOW ssl_ciphers`
+after every restart to corroborate effective settings. This does not select a
+client's TLS provider/groups: configure and qualify every real client separately.
+
+TLS 1.2 is disabled by default under **both** profiles. The sole opt-in is
+`POSTGRESQL_TLS_LEGACY_OUTSIDE_CLIENTS=outside-only`. PostgreSQL has one TLS policy
+per process, so use a **separate database instance/listener** dedicated to outside
+legacy clients, isolated by network policy from internal service traffic. Never
+set this variable on an internal service database. Record the outside client,
+listener, reason, owner, expiry/review date and allowed suites in deployment
+configuration. Only the profile's explicit forward-secret AES-GCM TLS 1.2 suites
+are enabled. Remove the opt-in and recreate the container to return to TLS 1.3.
+The image cannot infer client ownership from an incoming TCP connection; enforcing
+the separate boundary belongs to deployment network policy.
 
 Verify from a separate client boundary:
 
@@ -226,6 +262,22 @@ Verify from a separate client boundary:
 psql 'host=db.example.test dbname=postgres user=postgres sslmode=verify-full sslrootcert=/path/to/ca.crt' \
   --command="SELECT ssl, version FROM pg_stat_ssl WHERE pid=pg_backend_pid();"
 ```
+
+For independent capability evidence, use the image's OpenSSL 3.5 client:
+
+```console
+openssl s_client -starttls postgres -connect db.example.test:5432 \
+  -servername db.example.test -verify_hostname db.example.test \
+  -CAfile /path/to/ca.crt -verify_return_error -brief -tls1_3 \
+  -groups X25519MLKEM768 </dev/null
+```
+
+Require the selected group X25519MLKEM768 and TLS 1.3, not just an offered list.
+Repeat with `-groups X25519` for measured classical fallback and with `-tls1_2`
+for default refusal. Under `classical-compat`, the hybrid-only probe must fail.
+SQL `pg_stat_ssl` shows protocol/cipher, not the group. Native CI instruments
+the actual fresh libpq `SSL_connect` to record the negotiated group and suite,
+without recording TLS secrets; the hook is test-only and never shipped.
 
 Also prove that `sslmode=disable`, an incorrect hostname, and an untrusted CA
 fail. Monitor certificate expiration. PostgreSQL reloads certificate files on

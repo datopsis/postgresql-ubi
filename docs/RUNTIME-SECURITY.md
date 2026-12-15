@@ -94,7 +94,7 @@ vulnerability, upgrade, privacy, and maintenance decisions.
 | Checksums | Always enabled | Optional through initdb arguments | Existing data characteristics can differ. |
 | Init arguments/scripts | Fixed initdb policy; init scripts unsupported | `POSTGRES_INITDB_ARGS`, WAL-dir option, ordered shell/SQL init scripts | Move schema setup to explicit migration tooling. |
 | Configuration | One mounted file plus args, with enforced final security settings | Standard PostgreSQL config/argument mechanisms | Security-critical overrides may be superseded here. |
-| TLS | Tested mounted TLS 1.2/1.3 server profile | PostgreSQL mechanisms available; image-specific profile is operator-defined | Do not transfer TLS assumptions without review. |
+| TLS | Tested mounted profile-driven TLS 1.3 server policy (TLS 1.2 only for an explicit outside-client exception) | PostgreSQL mechanisms available; image-specific profile is operator-defined | Do not transfer TLS assumptions without review. |
 | Health | Bounded local `pg_isready` | Variant/tag behavior must be inspected | Add external transaction monitoring separately. |
 | Packages | Exact PGDG 18 server/client closure | Distribution-specific package set | Extensions/tools and CVE mapping differ. |
 | Release identity | Planned immutable Datopsis tags/digests only | Official tag family includes mutable aliases | Pin the correct repository digest. |

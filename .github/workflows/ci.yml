@@ -204,7 +204,9 @@ jobs:
         env:
           CONTAINER_RUNTIME: docker
           IMAGE: ${{ env.TEST_IMAGE }}
-        run: bash tests/tls.sh
+        run: |
+          set -o pipefail
+          bash tests/tls.sh 2>&1 | tee "tls-evidence-${{ matrix.architecture }}.txt"
 
       - name: Record cryptographic linkage inventory
         run: |
@@ -288,6 +290,7 @@ jobs:
             ${{ env.TRIVY_ALL }}
             vulnerability-gate-${{ matrix.architecture }}/
             crypto-inventory-${{ matrix.architecture }}.txt
+            tls-evidence-${{ matrix.architecture }}.txt
           if-no-files-found: warn
           retention-days: 14
 

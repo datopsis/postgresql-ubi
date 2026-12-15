@@ -75,14 +75,28 @@ flowchart TD
   Bootstrap --> SCRAM[SCRAM verifier in PGDATA]
   Cert --> Server[PostgreSQL TLS endpoint]
   ClientCA --> Client[Client sslmode=verify-full]
-  Client -->|hostname + chain + TLS| Server
+  Profile[POSTGRESQL_CRYPTO_PROFILE] --> Resolve[Validated schema 1 profile data]
+  Resolve -->|groups, TLS 1.3, suites| Server
+  Resolve -->|profile digest and public settings| Evidence[Startup logs and native CI evidence]
+  Client -->|hostname + chain + TLS 1.3 hybrid or listed fallback| Server
+  Client -->|actual libpq selected group in CI| Evidence
   DNS[Trusted DNS] --> Client
   Time[Trusted time] --> Client
   Time --> Server
 ```
 
 PKI, DNS, clock, client verification, rotation, and revocation are outside the
-image. SCRAM does not replace server authentication.
+image. SCRAM does not replace server authentication. `hybrid-pq` is the default;
+`classical-compat` switches to explicit classical groups by config plus restart.
+`cnsa2` remains unavailable. Authentication certificates remain classical.
+TLS 1.2 requires the explicit outside-only opt-in on a separate deployment
+instance/listener; internal service databases must retain TLS 1.3. See
+[deployment profile controls](DEPLOYMENT.md#7-enable-profile-driven-hybrid-tls-13).
+
+Integration follow-up: update `lakehouse-integration/docs/diagrams/crypto-profiles.*`
+and `pq-target.*` when pinning this image PR, recording the PostgreSQL profile
+selector, native negotiation evidence and the separate outside-only boundary.
+Those cross-repository files are not changed by this PR.
 
 ## Storage and backup flow
 
