@@ -26,6 +26,10 @@ but container releases use the upstream-derived format documented in
 
 ### Fixed
 
+- Refresh both native UBI RPM/source locks: expat 2.5.0-9.el9_9.11,
+  glibc/glibc-common/glibc-minimal-langpack 2.34-290.el9_9.3, and
+  libxml2 2.9.13-18.el9_9.2. Preserve base digests and PostgreSQL inputs.
+
 - Retry artifact downloads only for transient network failures, HTTP 429 and
   5xx; preserve three-attempt backoff and size/SHA-256 verification. Cover
   permanent HTTP failures and integrity checks after retry with mocked tests.
