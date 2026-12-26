@@ -26,6 +26,11 @@ but container releases use the upstream-derived format documented in
 
 ### Fixed
 
+- Refresh both native UBI binary/source RPM locks: shadow-utils
+  2:4.9-17.el9_9.1 and systemd/systemd-libs/systemd-pam/systemd-rpm-macros
+  252-79.el9_9.4. Retain glibc 2.34-290.el9_9.3, base digests, PostgreSQL
+  inputs, package closure, and vulnerability gates.
+
 - Refresh both native UBI RPM/source locks: expat 2.5.0-9.el9_9.11,
   glibc/glibc-common/glibc-minimal-langpack 2.34-290.el9_9.3, and
   libxml2 2.9.13-18.el9_9.2. Preserve base digests and PostgreSQL inputs.
